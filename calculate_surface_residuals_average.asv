@@ -1,0 +1,350 @@
+function [residuals, stats] = calculate_surface_residuals_average(pts1, pts2, coeffs_zern, Delta_Z, calc_normal_residual, neighbor_type, neighbor_size)
+% CALCULATE_SURFACE_RESIDUALS 计算两个三维面型点云的残差及统计指标（支持自定义邻域大小+圆形邻域）
+% 输入参数：
+%   pts1: 第一个面型的三维点云（N×3矩阵，列：X/Y/Z），即参考面/实测面
+%   pts2: 第二个面型的三维点云（N×3矩阵，列：X/Y/Z），即对比面/拟合面（可选，若为[]则基于Zernike拟合面计算）
+%   coeffs_zern: Zernike多项式系数（1×36向量，用于拟合Z向面型）
+%   Delta_Z: Z向偏移量（标量，用于Zernike拟合面的高度补偿）
+%   calc_normal_residual: 逻辑值（true/false），是否计算法向残差（计算法向需额外耗时）
+%   neighbor_type: 邻域类型（可选，默认'single'，支持'single'/'8neighbor'/'kneighbor'/'circular'）
+%   neighbor_size: 邻域大小（可选，默认值随邻域类型变化）：
+%                  - 8neighbor/kneighbor：邻域点数（如8/16/24）
+%                  - circular：邻域半径（如0.1/0.2，单位与点云一致）
+% 输出参数：
+%   residuals: 结构体，存储各类残差数组
+%       .z_residual: 原始Z向残差（N×1向量）
+%       .z_residual_smooth: 邻域平均后的Z向残差（N×1向量）
+%       .euclidean_residual: 原始欧式距离残差（N×1向量）
+%       .euclidean_residual_smooth: 邻域平均后的欧式距离残差（N×1向量）
+%       .normal_residual: 法向残差（N×1向量，仅当calc_normal_residual=true时存在）
+%       .normal_residual_smooth: 邻域平均后的法向残差（N×1向量，仅当calc_normal_residual=true时存在）
+%   stats: 结构体，存储各类残差的统计指标（PV、RMS、Max、Min）
+%       .z_stats: 原始Z向残差的统计指标
+%       .z_stats_smooth: 邻域平均后Z向残差的统计指标
+%       .euclidean_stats: 原始欧式距离残差的统计指标
+%       .euclidean_stats_smooth: 邻域平均后欧式距离残差的统计指标
+%       .normal_stats: 原始法向残差的统计指标（仅当calc_normal_residual=true时存在）
+%       .normal_stats_smooth: 邻域平均后法向残差的统计指标（仅当calc_normal_residual=true时存在）
+
+% ====================== 1. 输入参数校验与预处理 ======================
+% 校验点云维度
+if size(pts1, 2) ~= 3
+    error('pts1必须是N×3的三维点云矩阵！');
+end
+if ~isempty(pts2) && size(pts2, 2) ~= 3
+    error('pts2必须是N×3的三维点云矩阵！');
+end
+if length(coeffs_zern) < 36
+    error('coeffs_zern必须是至少36阶的Zernike系数向量！');
+end
+
+% 缺省参数设置
+if nargin < 6 || isempty(neighbor_type)
+    neighbor_type = 'single';
+end
+neighbor_type_lower = lower(neighbor_type); % 提前统一转小写，避免重复计算
+% 根据邻域类型设置默认邻域大小
+if nargin < 7 || isempty(neighbor_size)
+    switch neighbor_type_lower
+        case '8neighbor'
+            neighbor_size = 8; % 默认8邻域
+        case 'kneighbor'
+            neighbor_size = 8; % 默认取8个最近邻点
+        case 'circular'
+            neighbor_size = 0.1; % 默认半径0.1（需根据点云尺度调整）
+        otherwise
+            neighbor_size = []; % single模式无需大小
+    end
+end
+
+% 邻域大小合法性校验（修复核心：用strcmp替代==）
+if ~isempty(neighbor_size)
+    if strcmp(neighbor_type_lower, 'circular') && neighbor_size <= 0
+        error('圆形邻域的半径必须大于0！');
+    elseif ~strcmp(neighbor_type_lower, 'circular') && (neighbor_size < 1 || mod(neighbor_size,1) ~= 0)
+        error('8neighbor/kneighbor的邻域大小必须是正整数！');
+    end
+end
+
+% 若pts2为空，则基于Zernike拟合生成对比面（对应原代码逻辑）
+if isempty(pts2)
+    z_fit = ZernikeSurface(pts1(:,1), pts1(:,2), coeffs_zern(1:36)) + Delta_Z;
+    pts2 = [pts1(:,1), pts1(:,2), z_fit];
+end
+% 确保两个点云数量一致
+if size(pts1, 1) ~= size(pts2, 1)
+    z_fit = ZernikeSurface(pts1(:,1), pts1(:,2), coeffs_zern(1:36)) + Delta_Z;
+    pts2 = [pts1(:,1), pts1(:,2), z_fit];
+end
+n_pts = size(pts1, 1); % 点云数量
+
+% ====================== 2. 计算原始单点残差 ======================
+residuals = struct();
+% 2.1 Z向残差：pts1的Z坐标 - pts2的Z坐标
+residuals.z_residual = pts1(:,3) - pts2(:,3);
+% 2.2 欧式距离残差：对应点的三维欧式距离
+residuals.euclidean_residual = sqrt(sum((pts1 - pts2).^2, 2));
+% 2.3 法向残差（可选）
+if calc_normal_residual
+    [normals1, ~] = calculate_point_normals(pts1);
+    [normals2, ~] = calculate_point_normals(pts2);
+    residuals.normal_residual = sum((pts1 - pts2) .* normals1, 2);
+end
+
+% ====================== 3. 邻域平均滤波（核心修改） ======================
+% 3.1 Z向残差邻域平均
+residuals.z_residual_smooth = calculate_neighbor_average(pts1(:,1:2), residuals.z_residual, neighbor_type_lower, neighbor_size);
+% 3.2 欧式距离残差邻域平均
+residuals.euclidean_residual_smooth = calculate_neighbor_average(pts1(:,1:2), residuals.euclidean_residual, neighbor_type_lower, neighbor_size);
+% 3.3 法向残差邻域平均（可选）
+if calc_normal_residual
+    residuals.normal_residual_smooth = calculate_neighbor_average(pts1(:,1:2), residuals.normal_residual, neighbor_type_lower, neighbor_size);
+end
+
+% ====================== 4. 计算残差统计指标 ======================
+stats = struct();
+% 4.1 原始残差统计
+stats.z_stats = calculate_residual_stats(residuals.z_residual);
+stats.euclidean_stats = calculate_residual_stats(residuals.euclidean_residual);
+if calc_normal_residual
+    stats.normal_stats = calculate_residual_stats(residuals.normal_residual);
+end
+% 4.2 邻域平均后残差统计
+stats.z_stats_smooth = calculate_residual_stats(residuals.z_residual_smooth);
+stats.euclidean_stats_smooth = calculate_residual_stats(residuals.euclidean_residual_smooth);
+if calc_normal_residual
+    stats.normal_stats_smooth = calculate_residual_stats(residuals.normal_residual_smooth);
+end
+
+% ====================== 5. 输出统计结果到控制台 ======================
+fprintf('====================== 原始残差统计结果 ======================\n');
+fprintf('Z向残差：\n');
+fprintf('  PV（峰谷值）：%.6f\n', stats.z_stats.PV);
+fprintf('  RMS（均方根）：%.6f\n', stats.z_stats.RMS);
+fprintf('  Max（最大值）：%.6f\n', stats.z_stats.Max);
+fprintf('  Min（最小值）：%.6f\n', stats.z_stats.Min);
+
+fprintf('欧式距离残差：\n');
+fprintf('  PV（峰谷值）：%.6f\n', stats.euclidean_stats.PV);
+fprintf('  RMS（均方根）：%.6f\n', stats.euclidean_stats.RMS);
+fprintf('  Max（最大值）：%.6f\n', stats.euclidean_stats.Max);
+fprintf('  Min（最小值）：%.6f\n', stats.euclidean_stats.Min);
+
+if calc_normal_residual
+    fprintf('法向残差：\n');
+    fprintf('  PV（峰谷值）：%.6f\n', stats.normal_stats.PV);
+    fprintf('  RMS（均方根）：%.6f\n', stats.normal_stats.RMS);
+    fprintf('  Max（最大值）：%.6f\n', stats.normal_stats.Max);
+    fprintf('  Min（最小值）：%.6f\n', stats.normal_stats.Min);
+end
+
+fprintf('====================== 邻域平均后残差统计结果 ======================\n');
+fprintf('邻域类型：%s，邻域大小：%s\n', neighbor_type, num2str(neighbor_size));
+fprintf('Z向残差（邻域平均）：\n');
+fprintf('  PV（峰谷值）：%.6f\n', stats.z_stats_smooth.PV);
+fprintf('  RMS（均方根）：%.6f\n', stats.z_stats_smooth.RMS);
+fprintf('  Max（最大值）：%.6f\n', stats.z_stats_smooth.Max);
+fprintf('  Min（最小值）：%.6f\n', stats.z_stats_smooth.Min);
+
+fprintf('欧式距离残差（邻域平均）：\n');
+fprintf('  PV（峰谷值）：%.6f\n', stats.euclidean_stats_smooth.PV);
+fprintf('  RMS（均方根）：%.6f\n', stats.euclidean_stats_smooth.RMS);
+fprintf('  Max（最大值）：%.6f\n', stats.euclidean_stats_smooth.Max);
+fprintf('  Min（最小值）：%.6f\n', stats.euclidean_stats_smooth.Min);
+
+if calc_normal_residual
+    fprintf('法向残差（邻域平均）：\n');
+    fprintf('  PV（峰谷值）：%.6f\n', stats.normal_stats_smooth.PV);
+    fprintf('  RMS（均方根）：%.6f\n', stats.normal_stats_smooth.RMS);
+    fprintf('  Max（最大值）：%.6f\n', stats.normal_stats_smooth.Max);
+    fprintf('  Min（最小值）：%.6f\n', stats.normal_stats_smooth.Min);
+end
+fprintf('=========================================================\n');
+
+end
+
+% ====================== 子函数1：计算残差的统计指标（PV、RMS、Max、Min） ======================
+function stats = calculate_residual_stats(residual)
+% 输入：residual - 残差数组（N×1向量）
+% 输出：stats - 统计指标结构体（PV, RMS, Max, Min）
+stats = struct();
+residual = residual(~isnan(residual)); % 去除NaN值（避免统计错误）
+if isempty(residual)
+    stats.Max = NaN;
+    stats.Min = NaN;
+    stats.PV = NaN;
+    stats.RMS = NaN;
+else
+    stats.Max = max(residual); % 最大值
+    stats.Min = min(residual); % 最小值
+    stats.PV = stats.Max - stats.Min; % 峰谷值（PV：Peak to Valley）
+    stats.RMS = rms(residual); % 均方根（RMS）
+end
+end
+
+% ====================== 子函数2：计算点云的法向量（兼容无点云工具箱的情况） ======================
+function [normals, avg_curvature] = calculate_point_normals(pts, k)
+% 输入：
+%   pts: 三维点云（N×3矩阵）
+%   k: 邻域点数（可选，默认10）
+% 输出：
+%   normals: 点云法向量（N×3矩阵，单位化）
+%   avg_curvature: 平均曲率（N×1向量）
+if nargin < 2
+    k = 10; % 默认取10个邻域点
+end
+n_pts = size(pts, 1);
+normals = zeros(n_pts, 3);
+avg_curvature = zeros(n_pts, 1);
+
+% 遍历每个点，计算邻域法向量
+for i = 1:n_pts
+    % 步骤1：找第i个点的k个最近邻点
+    dists = sqrt(sum((pts - pts(i,:)).^2, 2)); % 计算到所有点的距离
+    [~, idx] = sort(dists); % 按距离排序
+    neighbor_idx = idx(2:min(k+1, n_pts)); % 排除自身，取前k个邻域点
+    neighbors = pts(neighbor_idx, :); % 邻域点云（k×3）
+    
+    % 步骤2：邻域点云中心化（减去均值）
+    centroid = mean(neighbors, 1); % 邻域质心
+    neighbors_centered = neighbors - centroid;
+    
+    % 步骤3：SVD分解求法向量（最小特征值对应的特征向量）
+    [U, S, V] = svd(neighbors_centered', 'econ');
+    normal = V(:, end); % 最小特征值对应的列向量是法向量
+    
+    % 步骤4：法向量方向统一（指向视点，这里默认指向正方向）
+    if dot(normal, [0,0,1]) < 0
+        normal = -normal;
+    end
+    
+    % 步骤5：单位化法向量
+    normals(i,:) = normal / norm(normal);
+    
+    % 计算平均曲率（可选，若不需要可注释）
+    eigenvalues = diag(S).^2; % 特征值
+    eigenvalues = eigenvalues / sum(eigenvalues); % 归一化
+    avg_curvature(i) = (eigenvalues(2) + eigenvalues(3)) / 2;
+end
+end
+
+% ====================== 子函数3：邻域平均滤波（核心修改） ======================
+function residual_smooth = calculate_neighbor_average(xy_coords, residual, neighbor_type, neighbor_size)
+% CALCULATE_NEIGHBOR_AVERAGE 计算残差的邻域平均（去最大最小值）
+% 输入：
+%   xy_coords: 点云的XY坐标（N×2矩阵）
+%   residual: 原始残差数组（N×1向量）
+%   neighbor_type: 邻域类型（已转小写，'single'/'8neighbor'/'kneighbor'/'circular'）
+%   neighbor_size: 邻域大小（8neighbor/kneighbor为点数，circular为半径）
+% 输出：
+%   residual_smooth: 邻域平均后的残差（N×1向量）
+
+n_pts = size(xy_coords, 1);
+residual_smooth = zeros(n_pts, 1);
+
+switch neighbor_type
+    case 'single'
+        % 单点模式：直接返回原始残差
+        residual_smooth = residual;
+        
+    case '8neighbor'
+        % 自定义大小的方形邻域（如8/16邻域，对应1/2层网格）
+        n_layer = ceil(sqrt(neighbor_size + 1)/2); % 计算网格层数
+        % 先计算XY坐标的网格步长（假设点云是规则网格）
+        [x_unique, ~, ~] = unique(xy_coords(:,1));
+        [y_unique, ~, ~] = unique(xy_coords(:,2));
+        dx = mean(diff(sort(x_unique))); % X方向步长
+        dy = mean(diff(sort(y_unique))); % Y方向步长
+        dx(isnan(dx)) = 0;
+        dy(isnan(dy)) = 0;
+        
+        for i = 1:n_pts
+            % 当前点的XY坐标
+            x0 = xy_coords(i,1);
+            y0 = xy_coords(i,2);
+            
+            % 找n_layer层邻域范围（±n_layer*dx, ±n_layer*dy）
+            neighbor_mask = (abs(xy_coords(:,1)-x0) <= n_layer*dx + 1e-6) & ...
+                            (abs(xy_coords(:,2)-y0) <= n_layer*dy + 1e-6) & ...
+                            ~((abs(xy_coords(:,1)-x0) < 1e-6) & (abs(xy_coords(:,2)-y0) < 1e-6));
+            neighbor_residual = residual(neighbor_mask);
+            
+            % 若邻域点不足，用自身残差补充
+            if length(neighbor_residual) < 1
+                residual_smooth(i) = residual(i);
+                continue;
+            end
+            
+            % 去最大最小值，计算平均值
+            neighbor_residual = neighbor_residual(~isnan(neighbor_residual));
+            if length(neighbor_residual) > 2
+                % 仅删除1个最大值/最小值，避免过度滤波
+                max_val = max(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == max_val, 1)) = [];
+                min_val = min(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == min_val, 1)) = [];
+            end
+            residual_smooth(i) = mean(neighbor_residual);
+        end
+        
+    case 'kneighbor'
+        % 自定义点数的k近邻模式
+        k_total = neighbor_size + 1; % 含自身的总点数（去自身后为neighbor_size个）
+        for i = 1:n_pts
+            % 计算当前点到所有点的欧氏距离
+            dists = sqrt(sum((xy_coords - xy_coords(i,:)).^2, 2));
+            [~, sorted_idx] = sort(dists);
+            
+            % 取前k_total个点（含自身），排除自身后取邻域
+            neighbor_idx = sorted_idx(2:min(k_total, n_pts));
+            neighbor_residual = residual(neighbor_idx);
+            
+            % 若邻域点不足，用自身残差补充
+            if length(neighbor_residual) < 1
+                residual_smooth(i) = residual(i);
+                continue;
+            end
+            
+            % 去最大最小值，计算平均值
+            neighbor_residual = neighbor_residual(~isnan(neighbor_residual));
+            if length(neighbor_residual) > 2
+                max_val = max(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == max_val, 1)) = [];
+                min_val = min(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == min_val, 1)) = [];
+            end
+            residual_smooth(i) = mean(neighbor_residual);
+        end
+        
+    case 'circular'
+        % 圆形邻域（自定义半径）
+        radius = neighbor_size;
+        for i = 1:n_pts
+            % 计算当前点到所有点的2D距离
+            dists = sqrt((xy_coords(:,1)-xy_coords(i,1)).^2 + (xy_coords(:,2)-xy_coords(i,2)).^2);
+            % 筛选半径内的点（排除自身）
+            neighbor_mask = (dists > 1e-6) & (dists <= radius);
+            neighbor_residual = residual(neighbor_mask);
+            
+            % 若邻域点不足，用自身残差补充
+            if length(neighbor_residual) < 1
+                residual_smooth(i) = residual(i);
+                continue;
+            end
+            
+            % 去最大最小值，计算平均值
+            neighbor_residual = neighbor_residual(~isnan(neighbor_residual));
+            if length(neighbor_residual) > 2
+                max_val = max(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == max_val, 1)) = [];
+                min_val = min(neighbor_residual);
+                neighbor_residual(find(neighbor_residual == min_val, 1)) = [];
+            end
+            residual_smooth(i) = mean(neighbor_residual);
+        end
+        
+    otherwise
+        error(['不支持的邻域类型！可选：single/8neighbor/kneighbor/circular，当前输入：', neighbor_type]);
+end
+
+end

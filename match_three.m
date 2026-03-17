@@ -1,0 +1,59 @@
+%%原始点云w1（三坐标点云）标志点（maskpoint）
+% 测量点云数据w2，标志点（Maskpoints1）
+%%两个标志点，平移+旋转+icp完成配准
+%clear all;close all;clc;
+%filePath =  'C:\Users\Administrator\Desktop\lx\test0907\one\';
+%load([filePath,'data04.mat'],"data04","MarkerPoints");
+%load([filePath,'results_1.mat'],"Measured_Centroid_W",'Measured_Centroid_We','zernikCoef','Delta_Z');
+%load([filePath,'mask_point.mat'],'mark_Centroid_W1');
+%load([filePath,'CCD1.mat']);
+function [Maskpoints1, distance_m] = get_markpoint_pmd(Measured_Centroid_W,Measured_Centroid_We,CCD_Centroid_W1_ds,mark_Centroid_W1,showpic)
+[Maskpoints1, distance_m] = get_markpoint_pmd(Measured_Centroid_W,Measured_Centroid_We,CCD_Centroid_W1_ds,mark_Centroid_W1,0);
+w1=Measured_Centroid_W;%pmd测量值
+w2=data04;
+% coefficients = ZernikeFit(w1(:,1),w1(:,2),w1(:,3),1:36, 'NollOrder');
+maskpoint=Maskpoints1(2:3,:);
+Maskpoints1=MarkerPoints(2:3,:);
+figure;
+scatter3(w1(:,1), w1(:,2), w1(:,3), 5, w1(:,3), 'filled');
+hold on;
+scatter3(maskpoint(:,1), maskpoint(:,2),maskpoint(:,3), 100, 'r', 'filled');
+figure;
+scatter3(w2(:,1), w2(:,2), w2(:,3), 5, w2(:,3), 'filled');
+hold on;
+[w2_R, mask_R] = get_cloud_RT(w1,w2,maskpoint,Maskpoints1,1);
+%（接原代码最后部分）添加ICP精配准
+%将点云转换为pointCloud格式（ICP需要此格式）
+ptCloud_source = pointCloud(w1);          % 原始点云
+ptCloud_target = pointCloud(w2_R); % 优化旋转后的点云w2_R
+%设置ICP参数（关键调整！）
+[tform_icp, ~, rmse] = pcregistericp(ptCloud_target, ptCloud_source, ...
+    'MaxIterations', 100, ...
+    'Tolerance', [1e-6, 1e-6], ...
+    'Metric', 'pointToPoint', ...  % 若无法向量数据，用pointToPoint
+    'Verbose', true);
+
+% 应用ICP变换
+w2_icp = pctransform(ptCloud_target, tform_icp);
+w2dianyun=w2_icp.Location  ;
+%可视化对比
+figure;
+pcshowpair(ptCloud_source, w2_icp, 'VerticalAxis', 'Y');
+title('ICP优化后的配准结果', 'FontSize', 14);
+xlabel('X'); ylabel('Y'); zlabel('Z');
+legend('原始点云', 'ICP配准点云');
+grid on; axis equal; view(3);
+
+figure;
+%绘制原始点云
+scatter3(w1(:,1), w1(:,2), w1(:,3),...
+        'b', 'filled', 'DisplayName', '配准点云');
+hold on;
+%绘制旋转后的点云
+scatter3(w2dianyun(:,1), w2dianyun(:,2), w2dianyun(:,3),...
+        'r', 'filled', 'DisplayName', '配准后点云');
+[RMS, PV,measured_centroid,outRes_centroid] = validation_compen(w2_R,w1, w2dianyun, 1);
+RMS
+PV
+save([filePath,'outRes_centroid.mat'],'outRes_centroid');
+save([filePath,'measured_centroid.mat'],'measured_centroid');
