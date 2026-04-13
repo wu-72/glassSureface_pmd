@@ -433,13 +433,16 @@ end
 pmd_specify_z_residuals=residuals_pmd_specify.z_residual_smooth;
 save([fullPath_PMD_det,'pmd_specify_z_residuals.mat'],'pmd_specify_z_residuals');
 
-% 
-load(['E:\01work\01project\250905_glass_surface\02picture\03XingMing\04cmm_data\2026\0311\A26后\', ...
-    'data_cmm_sd2.mat'],'data_cmm','markPoints_cmm','centralPoints_cmm');
-data_cmm_sd5=data_cmm;
-pmd_specify_z_residuals_mean=mean(data_cmm_sd5(:,3));
+fileName_CMM_mode_d = 'data_cmm_sd2';%标定文件名
+fullPath_CMM_mode_d=strcat(folderPath_CMM_mode, fileName_CMM_mode_d);
+load(fullPath_CMM_mode_d,'data_cmm');
 
-pmd_specify_z_residuals_DM=data_cmm_sd5(:,3)-pmd_specify_z_residuals;
+% load(['E:\01work\01project\250905_glass_surface\02picture\03XingMing\04cmm_data\2026\0311\A26后\', ...
+%     'data_cmm_sd2.mat'],'data_cmm','markPoints_cmm','centralPoints_cmm');
+data_cmm_sd=data_cmm;
+pmd_specify_z_residuals_mean=mean(data_cmm_sd(:,3));
+
+pmd_specify_z_residuals_DM=data_cmm_sd(:,3)-pmd_specify_z_residuals;
 save([fullPath_PMD_det,'pmd_specify_z_residuals_DM.mat'],'pmd_specify_z_residuals_DM');
 
 pmd_specify_z_residuals_d=pmd_specify_z_residuals_DM-pmd_specify_z_residuals_mean;
@@ -448,67 +451,56 @@ save([fullPath_PMD_det,'pmd_specify_z_residuals_mean.mat'],'pmd_specify_z_residu
 
 
 
-% 定向补偿：基于扇形分区+向角点内缩的4区域mask生成（匹配你的真实需求）
-% 四角对应：pmd_tform_points_det前4行 → 1=左下、2=左上、3=右下、4=右上
-% 核心逻辑：
-% 1. 先按中心-角点连线的垂线划分4个扇形区域（绿框，真正的分区）
-% 2. 对每个扇形，保留「中心到角点连线」上靠近角点的0.5比例区域（红框）
-%% ---------------------- 第一步：输入准备与防错 ----------------------
-% 提取4个角点（仅XY平面，Z不参与区域划分）
-corner_left_bottom = pmd_tform_points_det(1, 1:2);  % 第1行：左下
-corner_left_top = pmd_tform_points_det(2, 1:2);     % 第2行：左上
-corner_right_bottom = pmd_tform_points_det(3, 1:2); % 第3行：右下
-corner_right_top = pmd_tform_points_det(4, 1:2);    % 第4行：右上
-corners = [corner_left_bottom; corner_left_top; corner_right_bottom; corner_right_top];
 
-% 计算点云XY中心
+% 定向补偿：自适应扇形分区+向角点方向内缩（匹配绿圈选点）
+% 四角对应：pmd_tform_points_det前4行 → 1=左下、2=左上、3=右下、4=右上
+%% ---------------------- 第一步：输入准备与防错 ----------------------
+corner_left_bottom = pmd_tform_points_det(1, 1:2);  % 左下
+corner_left_top    = pmd_tform_points_det(2, 1:2);  % 左上
+corner_right_bottom= pmd_tform_points_det(3, 1:2);  % 右下
+corner_right_top   = pmd_tform_points_det(4, 1:2);  % 右上
+corners = [corner_left_bottom; corner_left_top; corner_right_bottom; corner_right_top];
 center_cloud_xy = mean(pmd_tform_points_det(:, 1:2), 1);
 fprintf('点云中心坐标（X,Y）：%.4f, %.4f\n', center_cloud_xy(1), center_cloud_xy(2));
 
 %% ---------------------- 第二步：参数配置 ----------------------
-% 【关键参数】向角点内缩比例（0.1~0.9可调，0.5=保留中心到角点的后50%区域）
-shrink_ratio = 0.5;  
-
-% 计算中心到各角点的向量与距离
+shrink_ratio = 0.5;  % 向角点方向内缩比例（0.5=保留后50%）
 vec_center2corner = corners - repmat(center_cloud_xy, 4, 1);
-dist_center2corner = vecnorm(vec_center2corner, 2, 2);
+theta_corner = atan2(vec_center2corner(:, 2), vec_center2corner(:, 1));
 
-%% ---------------------- 第三步：扇形分区（中心-角点连线的垂线划分，绿框） ----------------------
-% 1. 计算每个点/角点的极角
-vec_p = pmd_tform_points_det(:,1:2) - center_cloud_xy;
-theta_p = atan2(vec_p(:,2), vec_p(:,1));
-theta_corner = atan2(vec_center2corner(:,2), vec_center2corner(:,1));
+%% ---------------------- 第三步：自适应扇形分区（和之前一致，保证分区正确） ----------------------
+vec_p = pmd_tform_points_det(:, 1:2) - center_cloud_xy;
+theta_p = atan2(vec_p(:, 2), vec_p(:, 1));
 
-% 2. 按角点角度排序，计算扇区分界线（中心-角点连线的垂线）
 [theta_sorted, idx_sorted] = sort(theta_corner);
-theta_sep = zeros(4,1);
+theta_sep = zeros(4, 1);
 for i = 1:4
     if i < 4
-        theta_sep(i) = (theta_sorted(i) + theta_sorted(i+1))/2;
+        theta_sep(i) = (theta_sorted(i) + theta_sorted(i+1)) / 2;
     else
-        theta_sep(i) = (theta_sorted(i) + theta_sorted(1) + 2*pi)/2;
+        theta_sep(i) = (theta_sorted(i) + theta_sorted(1) + 2*pi) / 2;
     end
 end
-theta_sep(theta_sep > pi) = theta_sep(theta_sep > pi) - 2*pi;
+theta_sep(theta_sep > pi)  = theta_sep(theta_sep > pi) - 2*pi;
 theta_sep(theta_sep < -pi) = theta_sep(theta_sep < -pi) + 2*pi;
 
-% 3. 按角度划分扇形（绿框mask）
-is_in_sector = false(size(pmd_tform_points_det,1), 4);
-for i = 1:size(pmd_tform_points_det,1)
+is_in_sector = false(size(pmd_tform_points_det, 1), 4);
+for i = 1:size(pmd_tform_points_det, 1)
     theta = theta_p(i);
-    if theta < theta_sep(1) || theta >= theta_sep(4)
-        is_in_sector(i, idx_sorted(1)) = true;
-    elseif theta < theta_sep(2)
-        is_in_sector(i, idx_sorted(2)) = true;
-    elseif theta < theta_sep(3)
-        is_in_sector(i, idx_sorted(3)) = true;
+    if (theta >= theta_sep(4) || theta < theta_sep(1))
+        sector = 1;
+    elseif theta >= theta_sep(1) && theta < theta_sep(2)
+        sector = 2;
+    elseif theta >= theta_sep(2) && theta < theta_sep(3)
+        sector = 3;
     else
-        is_in_sector(i, idx_sorted(4)) = true;
+        sector = 4;
     end
+    original_idx = idx_sorted(sector);
+    is_in_sector(i, original_idx) = true;
 end
 
-%% ---------------------- 第四步：向角点内缩0.5（红框区域，核心修正） ----------------------
-% 初始化最终mask
+%% ---------------------- 第四步：核心修正：向角点方向内缩（匹配绿圈逻辑） ----------------------
 is_left_bottom = false(size(pmd_tform_points_det,1),1);
 is_left_top    = false(size(pmd_tform_points_det,1),1);
 is_right_bottom= false(size(pmd_tform_points_det,1),1);
@@ -516,21 +508,20 @@ is_right_top   = false(size(pmd_tform_points_det,1),1);
 
 for i = 1:size(pmd_tform_points_det,1)
     p = pmd_tform_points_det(i, 1:2);
-    vec_p = p - center_cloud_xy;
-    theta = atan2(vec_p(2), vec_p(1));
-    dist_p = norm(vec_p); % 点到中心的距离
-    
-    % 找到该点属于哪个角区
+    vec_p = p - center_cloud_xy;       % 点相对中心的向量
     sector_idx = find(is_in_sector(i, :), 1);
     if isempty(sector_idx)
         continue;
     end
     corner = corners(sector_idx, :);
-    vec_corner = corner - center_cloud_xy;
+    vec_corner = corner - center_cloud_xy;  % 角点相对中心的向量
     dist_corner = norm(vec_corner);
     
-    % 核心判断：点到中心的距离 ≥ 中心到角点距离 * shrink_ratio（保留后50%，靠近角点）
-    if dist_p >= dist_corner * shrink_ratio
+    % 1. 计算点在「中心→角点」方向上的投影长度
+    proj = dot(vec_p, vec_corner) / dist_corner;
+    
+    % 2. 保留：投影长度 ≥ dist_corner * shrink_ratio（靠近角点的后50%）
+    if proj >= dist_corner * shrink_ratio
         switch sector_idx
             case 1
                 is_left_bottom(i) = true;
@@ -545,50 +536,38 @@ for i = 1:size(pmd_tform_points_det,1)
 end
 
 %% ---------------------- 第五步：补偿值计算（完全保留原逻辑） ----------------------
-% 初始化补偿值
-comp_left_bottom = 0;
-comp_left_top = 0;
-comp_right_bottom = 0;
-comp_right_top = 0;
-
+comp_left_bottom = 0; comp_left_top = 0; comp_right_bottom = 0; comp_right_top = 0;
 if exist('pmd_specify_z_residuals_d', 'var') && ~isempty(pmd_specify_z_residuals_d)
-    % 左上区域补偿值
     if sum(is_left_top) > 0
         comp_left_top = mean(pmd_specify_z_residuals_d(is_left_top));
     else
-        warning('左上区域无符合条件的点，跳过该区域补偿');
+        warning('左上区域无符合条件的点');
     end
-    % 左下区域补偿值
     if sum(is_left_bottom) > 0
         comp_left_bottom = mean(pmd_specify_z_residuals_d(is_left_bottom));
     else
-        warning('左下区域无符合条件的点，跳过该区域补偿');
+        warning('左下区域无符合条件的点');
     end
-    % 右下区域补偿值
     if sum(is_right_bottom) > 0
         comp_right_bottom = mean(pmd_specify_z_residuals_d(is_right_bottom));
     else
-        warning('右下区域无符合条件的点，跳过该区域补偿');
+        warning('右下区域无符合条件的点');
     end
-    % 右上区域补偿值
     if sum(is_right_top) > 0
         comp_right_top = mean(pmd_specify_z_residuals_d(is_right_top));
     else
-        warning('右上区域无符合条件的点，跳过该区域补偿');
+        warning('右上区域无符合条件的点');
     end
     
-    % 打印补偿值结果
     fprintf('\n各区域未取最值的补偿值：\n');
     fprintf('左下区域：%.4f\n', comp_left_bottom);
     fprintf('左上区域：%.4f\n', comp_left_top);
     fprintf('右下区域：%.4f\n', comp_right_bottom);
     fprintf('右上区域：%.4f\n', comp_right_top);
 
-    % 左上和左下区域补偿值取最大值，上正，下负（原核心逻辑）
-    comp_left_top=max(abs(comp_left_bottom),abs(comp_left_top));
-    comp_left_bottom=-max(abs(comp_left_bottom),abs(comp_left_top));
+    comp_left_top = max(abs(comp_left_bottom), abs(comp_left_top));
+    comp_left_bottom = -max(abs(comp_left_bottom), abs(comp_left_top));
 
-    % 打印补偿值结果
     fprintf('\n各区域补偿值：\n');
     fprintf('左下区域：%.4f\n', comp_left_bottom);
     fprintf('左上区域：%.4f\n', comp_left_top);
@@ -598,15 +577,13 @@ else
     warning('未定义pmd_specify_z_residuals_d变量，跳过补偿值计算');
 end
 
-%% ---------------------- 第六步：可视化绘图（修正后，扇形+内缩点） ----------------------
-figure('Name','点云区域划分（扇形分区+向角点内缩）','Position',[100,100,1000,800]);
+%% ---------------------- 第六步：可视化绘图 ----------------------
+figure('Name','点云区域划分（自适应扇形+向角点方向内缩）','Position',[100,100,1000,800]);
 hold on; grid on; box on;
 
-% 1. 底层绘制所有点（浅灰色）
 plot(pmd_tform_points_det(:,1), pmd_tform_points_det(:,2), '.', ...
     'Color', [0.8,0.8,0.8], 'MarkerSize', 4, 'DisplayName', '全区域');
 
-% 2. 绘制四个区域的点（高对比度颜色）
 plot(pmd_tform_points_det(is_left_bottom,1), pmd_tform_points_det(is_left_bottom,2), '.', ...
     'Color', [0,0.447,0.741], 'MarkerSize', 6, 'DisplayName', '左下区域');
 plot(pmd_tform_points_det(is_left_top,1), pmd_tform_points_det(is_left_top,2), '.', ...
@@ -616,7 +593,6 @@ plot(pmd_tform_points_det(is_right_bottom,1), pmd_tform_points_det(is_right_bott
 plot(pmd_tform_points_det(is_right_top,1), pmd_tform_points_det(is_right_top,2), '.', ...
     'Color', [0.494,0.184,0.556], 'MarkerSize', 6, 'DisplayName', '右上区域');
 
-% 3. 绘制角点和中心
 plot(corner_left_bottom(1), corner_left_bottom(2), 'p', ...
     'Color', [0,0,0], 'MarkerSize', 10, 'MarkerFaceColor', [0,0.447,0.741], 'DisplayName', '左下角落点');
 plot(corner_left_top(1), corner_left_top(2), 'p', ...
@@ -628,32 +604,24 @@ plot(corner_right_top(1), corner_right_top(2), 'p', ...
 plot(center_cloud_xy(1), center_cloud_xy(2), 'x', ...
     'Color', [0,0,0], 'MarkerSize', 12, 'LineWidth', 2, 'DisplayName', '点云中心');
 
-% 4. 绘制分区垂线（中心-角点连线的垂线，绿框边界）
+line_len = max(vecnorm(vec_center2corner, 2, 2)) * 0.8;
 for i = 1:4
     theta = theta_sep(i);
-    line_len = max(dist_center2corner) * 0.8;
     x1 = center_cloud_xy(1) + cos(theta)*line_len;
     y1 = center_cloud_xy(2) + sin(theta)*line_len;
     x2 = center_cloud_xy(1) - cos(theta)*line_len;
     y2 = center_cloud_xy(2) - sin(theta)*line_len;
-    plot([x1 x2], [y1 y2], 'k--', 'LineWidth',1);
+    plot([x1 x2], [y1 y2], 'k--', 'LineWidth',1.5);
 end
 
-% 5. 绘制内缩边界（从中心向角点移动0.5的位置）
-for i = 1:4
-    inner_point = center_cloud_xy + (corners(i,:) - center_cloud_xy) * shrink_ratio;
-    plot(inner_point(1), inner_point(2), 'o', 'Color','r','MarkerSize',6);
-end
-
-% 6. 绘图标注
 xlabel('X 坐标');
 ylabel('Y 坐标');    
-title(sprintf('点云区域划分（扇形分区+向角点内缩比例：%.2f）', shrink_ratio));
+title(sprintf('点云区域划分（自适应扇形+向角点方向内缩比例：%.2f）', shrink_ratio));
 legend('Location','best','FontSize',10);
 axis equal;                        
 hold off;
 
-%% ---------------------- 第七步：执行定向补偿（完全保留原逻辑） ---------------------- 
+%% ---------------------- 第七步：执行定向补偿 ---------------------- 
 if exist('pmd_specify_z_residuals_d', 'var') && ~isempty(pmd_specify_z_residuals_d)
     pmd_specify_z_residuals_d(is_left_top) = pmd_specify_z_residuals_d(is_left_top) - comp_left_top;
     pmd_specify_z_residuals_d(is_left_bottom) = pmd_specify_z_residuals_d(is_left_bottom) - comp_left_bottom;
@@ -662,8 +630,6 @@ if exist('pmd_specify_z_residuals_d', 'var') && ~isempty(pmd_specify_z_residuals
 else
     warning('未定义pmd_specify_z_residuals_d变量，跳过补偿执行');
 end
-
-
 
 
 % pmd指定数据z向残差绝对值的最大值

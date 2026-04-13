@@ -27,7 +27,7 @@ addpath('.\The Whale Optimization Algorithm\')
 
 
 % loadPMD图像路径:
-folderPath_pics= 'E:\01work\01project\250905_glass_surface\05data\01XingMing\glass05\single_measure_data';%pmd条纹图文件根路径
+folderPath_pics= 'E:\01work\01project\250905_glass_surface\05data\01XingMing\ME1back\single_measure_data';%pmd条纹图文件根路径
 %批量数据获取
 % 获取根文件夹下的所有子文件夹（排除.和..）
 disp(['开始遍历根文件夹：', folderPath_pics]);
@@ -45,7 +45,9 @@ for folder_idx = 1:length(subfolders)
  
     % 2 处理子文件夹内数据
     img_files=[];
+    
     infile=1;%每个数据分别放在文件夹里，套了个文件夹壳
+
     if infile
         root_dir_in = dir(subfolder_path);
         subfolders_in = root_dir_in([root_dir_in.isdir] & ~strcmp({root_dir_in.name}, '.') & ~strcmp({root_dir_in.name}, '..'));
