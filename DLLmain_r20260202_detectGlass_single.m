@@ -16,6 +16,15 @@
 
 
 clear; clf;close all;clc; %环境清理组合命令
+if isdeployed
+    % 编译为EXE时的路径获取
+    [exePath, ~] = system('echo %cd%');  % Windows系统
+    % 对于Linux/Mac，请使用：[exePath, ~] = system('pwd');
+    %exePath = strtrim(exePath);  % 去除多余空格和换行
+else
+    % MATLAB调试环境路径
+    exePath = fileparts(mfilename('fullpath'));
+end
 
 %% ini配置文件读取
 config = readINIwithArray('TemplateConfig.ini'); 
@@ -118,7 +127,7 @@ Verify_sys_calib_accuracy = 0;
 % Display_phase_results = 1;  % 是否展示相位结果
 Display_phase_results = show_pics;  % 是否展示相位结果
 n_steps = 4; % 相移数
-mask_th = 3; % mask的阈值 
+mask_th = 13; %3 % mask的阈值 
 fringe_freqs = [20,24,25]; % 条纹频率组合
 pics_format = 'bmp'; %图片格式
 unwrap_method = '3frequency'; %解包方法
@@ -169,7 +178,14 @@ end
 % 
 
 
+% msk = zeros(2673,2274);
+
+
+% 创建进度条（只会弹1次）
 tic;disp("开始测量！")
+
+hbar = waitbar(0, '正在处理，请稍候...'); 
+
 % 点点相位
 % load('unwrapped_phase.mat')
 % unwrap_h_c1_masked_spots = unwrapped_phase_x;
@@ -199,15 +215,37 @@ if Display_phase_results
 end
 Phase_Time = toc;disp(['解相位运行时间：', num2str(Phase_Time), '秒']);
 
+% y0 = 201.718;
+% x0 = 1092.62;
+% [H_crop, W_crop] = size(unwrap_h_c1_masked);
+% 
+% % 还原水平相位
+% unwrap_h_c1_restore = NaN([ColumnLeftC,RowLeftC]);
+% unwrap_h_c1_restore(y0:y0+H_crop-1, x0:x0+W_crop-1) = unwrap_h_c1_masked;
+% 
+% % 还原垂直相位
+% unwrap_v_c1_restore = NaN([ColumnLeftC,RowLeftC]);
+% unwrap_v_c1_restore(y0:y0+H_crop-1, x0:x0+W_crop-1) = unwrap_v_c1_masked;
+% 
+% % 显示还原结果
+% if Display_phase_results
+%     figure;title('还原到原图坐标系的相位图');
+%     subplot(221);imagesc(unwrap_h_c1_restore);title("还原后 unwrap_h_c1_masked");xlabel("x");ylabel("y");
+%     subplot(222);imagesc(unwrap_v_c1_restore);title("还原后 unwrap_v_c1_masked");xlabel("x");ylabel("y");
+% end
+
+
 %% 计算系统参数并将标定结果转换二维转三维
-% tic;
+waitbar(0.2, hbar);  % 20%
+tic;
+
 % 使用深度优化的参数可能会更差,但大多数时候会更好
 extParamC1 = extParamC1_optimised;
 extParamScreen = extParamScreen_optimised;
 % 相机光心
 Camera_Center_W1 = get_CameraCenterWorld(extParamC1(:,1:3), extParamC1(:,4));
 % 向三维转换并采样：一般主相机采样率高，副相机采样率低或不采样
-[CCD1_Centroid_2d_ds,corrScreenPixel2d_C1,CCD_Centroid_W1_ds,Screen_Centroid_W_C1_ds]=get_2Dto3D_sampling_ypd( unwrap_v_c1_masked, unwrap_h_c1_masked, sumColumn_screen, sumRow_screen, fringe_freqs(3), insParamC1, extParamC1, insParamScreen, extParamScreen, kc_left, RowLeftC, ColumnLeftC, sampleDist1);
+[CCD1_Centroid_2d_ds,corrScreenPixel2d_C1,CCD_Centroid_W1_ds,Screen_Centroid_W_C1_ds]=get_2Dto3D_sampling_ypd(unwrap_v_c1_masked, unwrap_h_c1_masked, sumColumn_screen, sumRow_screen, fringe_freqs(3), insParamC1, extParamC1, insParamScreen, extParamScreen, kc_left, RowLeftC, ColumnLeftC, sampleDist1);
 trans_coordinates_Time = toc;disp(['坐标变换运行时间：', num2str(trans_coordinates_Time), '秒']);
 
 %% mark点转世界坐标
@@ -222,6 +260,7 @@ Screen_Centroid_W_C1_ds = Screen_Centroid_W_C1_ds(~any(isnan(Screen_Centroid_W_C
 assert(isequal(isnan(CCD_Centroid_W1_ds), isnan(Screen_Centroid_W_C1_ds)), "对应关系错误");
 %% 双目拟合曲面然后求交点 :一般双目曲面和GT也就差个200-300um 
 tic;
+waitbar(0.4, hbar);  % 40%
 %     计算相机与理想平面的交点，只需要保证高度可调即可
     % 使用虚拟平面作为X,Y的结果
     IncidenceVec_C1_used = get_IncidenceVec_ypd(Camera_Center_W1, CCD_Centroid_W1_ds); % 计算入射光向量
@@ -280,6 +319,7 @@ IncidenceVec_C1_used = IncidenceVec_C1_used(~rows_with_nan_x, :);
 assert(all(size(X)==size(Y)) && all(size(X)==size(Z)),"删除nan时发生了错误");
 Polyfit_Time = toc;disp(['曲面拟合运行时间: ',num2str(Polyfit_Time),'秒']);
 %% SCOTS迭代
+waitbar(0.6, hbar);  % 60%
 % tic;
 Measured_Centroid_W = [X, Y, Z];% 这个参数是用名义面形平面  
 
@@ -289,6 +329,7 @@ baseheight = mean(Measured_Centroid_W(:,3));
 
 SCOTS_Time = toc;disp(['SCOTS运行时间: ',num2str(SCOTS_Time),'秒']);
 % msgbox(['总运行时间（秒）: ',num2str(Phase_Time + trans_coordinates_Time + Polyfit_Time + SCOTS_Time)],"时间");
+waitbar(0.9, hbar);  % 90%
 %% 画图最终结果图并保存测量结果
 figure;
 scatter3(Measured_Centroid_W(:,1), Measured_Centroid_W(:,2), Measured_Centroid_W(:,3), 5, Measured_Centroid_W(:,3), 'filled');
@@ -302,3 +343,6 @@ save([folderPath_PMD_measure,'Measured_Centroid_W_Single.mat'],'Measured_Centroi
 [rms,pv]=validation_ypd(Measured_Centroid_W,1,'plane',1,show_pics);
 rms
 pv
+waitbar(1, hbar);  % 100%
+% 关闭进度条
+close(hbar);

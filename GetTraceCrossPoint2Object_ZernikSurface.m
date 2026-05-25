@@ -2,7 +2,7 @@ function [crossPoint,crossPointNormal,nanIndex]=GetTraceCrossPoint2Object_Zernik
 
 %方向一定要指向被测物体
 
-diffFactor=1e-9;
+diffFactor=1e-7;%1e-9;
 maxIter=150;
 tValue=initialH;
 deleteIndexTrace=1:size(startPoint,1);

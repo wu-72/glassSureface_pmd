@@ -43,7 +43,7 @@ function[Measured_Centroid_W, Gradient, zernikCoef, r, Delta_Z,CCD_Centroid_We] 
             warning("GetTraceCrossPoint2Object_ZernikSurface lost samples, adjusting r is useless");
         end
 
-        if sum((Measured_Centroid_W - SurfaceMeasuredPoints),"all") < 1e-10%1e-20
+        if sum((Measured_Centroid_W - SurfaceMeasuredPoints),"all") < 1e-7%1e-10%1e-20
             Measured_Centroid_W= SurfaceMeasuredPoints;    
             Screen_Centroid_W(nanIndex,:)=[];
             CCD_Centroid_W(nanIndex,:)=[];
